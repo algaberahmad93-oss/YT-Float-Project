@@ -1,0 +1,84 @@
+name: Build YT Float APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Unzip project and locate Gradle project
+        run: |
+          ZIP=$(find . -maxdepth 4 -iname 'YT-Float-Project.zip' | head -n 1)
+          if [ -z "$ZIP" ]; then
+            echo "YT-Float-Project.zip not found in repository" >&2
+            exit 1
+          fi
+          DEST="$RUNNER_TEMP/yt-float"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+          SETTINGS=$(find "$DEST" -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "No settings.gradle(.kts) found inside the ZIP" >&2
+            find "$DEST" | head -50
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+          echo "Project directory: $(dirname "$SETTINGS")"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Create signing keystore (for installable release APK)
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ytfloat.jks" \
+            -storepass ytfloat123 -keypass ytfloat123 -alias ytfloat \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=YT Float, O=YT Float, C=US"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/ytfloat.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=ytfloat123" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=ytfloat" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=ytfloat123" >> "$GITHUB_ENV"
+
+      - name: Build Debug and Release APKs
+        env:
+          YT_API_KEY: ${{ secrets.YT_API_KEY }}
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+        run: |
+          cd "$PROJECT_DIR"
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Upload APKs
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: YT-Float-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: Show download link
+        run: |
+          echo "### YT-Float-APK" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download: ${{ steps.upload.outputs.artifact-url }}" >> "$GITHUB_STEP_SUMMARY"
